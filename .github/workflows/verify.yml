@@ -25,4 +25,4 @@ jobs:
           xcodebuild test -project Tether.xcodeproj -scheme Tether -destination 'platform=macOS' \
             -skip-testing:TetherUITests \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee build.log \
-            | grep -E "error:|warning: .*(InputSynthesizer|ContactBook|PhoneNowPlaying|TetherLog|ClipboardPlugin|SharePlugin|MediaControl|Quarantine|Redact)|✔|✘|Test run|TEST (SUCCEEDED|FAILED)|\*\* "
+            | grep -E "error:|[Tt]est [Cc]ase|Executed|tests? (passed|failed)|✔|✘|Test run|TEST (SUCCEEDED|FAILED)" | grep -vE "^\s*$" | tail -400

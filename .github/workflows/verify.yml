@@ -3,8 +3,18 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch to build and test
+        description: Branch or SHA to build and test
         required: true
+      capture_snapshots:
+        description: Capture Marketing/UI PNG snapshots
+        type: boolean
+        required: false
+        default: false
+      build_artifact:
+        description: Build universal ad-hoc Release Tether.app artifact
+        type: boolean
+        required: false
+        default: false
 jobs:
   test:
     runs-on: xcode-27
@@ -13,6 +23,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+      - name: Record checked out SHA
+        run: |
+          SHA=$(git rev-parse HEAD)
+          echo "CHECKED_OUT_SHA=$SHA"
+          echo "CHECKED_OUT_SHA=$SHA" >> "$GITHUB_ENV"
+          git log -n 5 --oneline
       - name: Xcode
         run: |
           ls -d /Applications/Xcode*.app
@@ -26,3 +42,61 @@ jobs:
             -skip-testing:TetherUITests \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee build.log \
             | grep -E "error:|[Tt]est [Cc]ase|Executed|tests? (passed|failed)|✔|✘|Test run|TEST (SUCCEEDED|FAILED)" | grep -vE "^\s*$" | tail -400
+      - name: Capture snapshots
+        if: ${{ inputs.capture_snapshots }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/snapshots"
+          set +e
+          TEST_RUNNER_TETHER_MARKETING_DIR="$RUNNER_TEMP/snapshots" \
+            xcodebuild test -project Tether.xcodeproj -scheme Tether -destination 'platform=macOS' \
+            -only-testing:TetherTests/MarketingCaptures \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee snapshots-marketing.log
+          MKT_STATUS=${PIPESTATUS[0]}
+          TEST_RUNNER_TETHER_SNAPSHOT_DIR="$RUNNER_TEMP/snapshots/ui" \
+            xcodebuild test -project Tether.xcodeproj -scheme Tether -destination 'platform=macOS' \
+            -only-testing:TetherTests/UISnapshots \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee snapshots-ui.log
+          UI_STATUS=${PIPESTATUS[0]}
+          echo "MarketingCaptures exit=$MKT_STATUS, UISnapshots exit=$UI_STATUS"
+          ls -la "$RUNNER_TEMP/snapshots" || true
+          test "$MKT_STATUS" -eq 0
+      - name: Upload snapshots
+        if: ${{ inputs.capture_snapshots && always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshots-${{ env.CHECKED_OUT_SHA }}
+          path: |
+            ${{ runner.temp }}/snapshots
+            snapshots-marketing.log
+            snapshots-ui.log
+          if-no-files-found: warn
+      - name: Build Release universal app
+        if: ${{ inputs.build_artifact }}
+        run: |
+          xcodebuild build -project Tether.xcodeproj -scheme Tether -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/derived" \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            DEPLOYMENT_POSTPROCESSING=YES ENABLE_CODE_COVERAGE=NO CLANG_COVERAGE_MAPPING=NO \
+            2>&1 | tee release-build.log
+          APP_PATH="$RUNNER_TEMP/derived/Build/Products/Release/Tether.app"
+          test -d "$APP_PATH"
+          lipo -archs "$APP_PATH/Contents/MacOS/Tether"
+          mkdir -p "$RUNNER_TEMP/app-artifact"
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/app-artifact/Tether-test-universal.zip"
+          shasum -a 256 "$RUNNER_TEMP/app-artifact/Tether-test-universal.zip"
+      - name: Upload Release app artifact
+        if: ${{ inputs.build_artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tether-test-app-${{ env.CHECKED_OUT_SHA }}
+          path: ${{ runner.temp }}/app-artifact/Tether-test-universal.zip
+      - name: Upload build logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ env.CHECKED_OUT_SHA }}
+          path: |
+            build.log
+            release-build.log
+          if-no-files-found: ignore

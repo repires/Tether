@@ -42,33 +42,43 @@ jobs:
             -skip-testing:TetherUITests \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee build.log \
             | grep -E "error:|[Tt]est [Cc]ase|Executed|tests? (passed|failed)|✔|✘|Test run|TEST (SUCCEEDED|FAILED)" | grep -vE "^\s*$" | tail -400
+      - name: Collect crash logs on test failure
+        if: ${{ failure() }}
+        run: |
+          CRASH_FILES=$(ls -t ~/Library/Logs/DiagnosticReports/*Tether* 2>/dev/null | head -n 3 || true)
+          if [ -n "$CRASH_FILES" ]; then
+            head -n 120 $CRASH_FILES > crash-report.log || true
+            cat crash-report.log
+          else
+            echo "No Tether DiagnosticReports found." > crash-report.log
+          fi
       - name: Capture snapshots
-        if: ${{ inputs.capture_snapshots }}
+        if: ${{ inputs.capture_snapshots && !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/snapshots"
-          set +e
+          set -o pipefail
           TEST_RUNNER_TETHER_MARKETING_DIR="$RUNNER_TEMP/snapshots" \
             xcodebuild test -project Tether.xcodeproj -scheme Tether -destination 'platform=macOS' \
             -only-testing:TetherTests/MarketingCaptures \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee snapshots-marketing.log
-          MKT_STATUS=${PIPESTATUS[0]}
-          TEST_RUNNER_TETHER_SNAPSHOT_DIR="$RUNNER_TEMP/snapshots/ui" \
-            xcodebuild test -project Tether.xcodeproj -scheme Tether -destination 'platform=macOS' \
-            -only-testing:TetherTests/UISnapshots \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee snapshots-ui.log
-          UI_STATUS=${PIPESTATUS[0]}
-          echo "MarketingCaptures exit=$MKT_STATUS, UISnapshots exit=$UI_STATUS"
-          ls -la "$RUNNER_TEMP/snapshots" || true
-          test "$MKT_STATUS" -eq 0
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee snapshots-marketing.log \
+            | grep -E "error:|[Tt]est [Cc]ase|✔|✘|TEST (SUCCEEDED|FAILED)" | tail -100
+          if [ -f "TetherTests/MessagingSnapshots.swift" ]; then
+            TEST_RUNNER_TETHER_MARKETING_DIR="$RUNNER_TEMP/snapshots" \
+              xcodebuild test -project Tether.xcodeproj -scheme Tether -destination 'platform=macOS' \
+              -only-testing:TetherTests/MessagingSnapshots \
+              CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= 2>&1 | tee snapshots-messaging.log \
+              | grep -E "error:|[Tt]est [Cc]ase|✔|✘|TEST (SUCCEEDED|FAILED)" | tail -100
+          fi
+          ls -la "$RUNNER_TEMP/snapshots"
       - name: Upload snapshots
-        if: ${{ inputs.capture_snapshots && always() }}
+        if: ${{ inputs.capture_snapshots && !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: snapshots-${{ env.CHECKED_OUT_SHA }}
           path: |
             ${{ runner.temp }}/snapshots
             snapshots-marketing.log
-            snapshots-ui.log
+            snapshots-messaging.log
           if-no-files-found: warn
       - name: Build Release universal app
         if: ${{ inputs.build_artifact }}
@@ -99,4 +109,5 @@ jobs:
           path: |
             build.log
             release-build.log
+            crash-report.log
           if-no-files-found: ignore
